@@ -191,7 +191,7 @@ export function HomeView({
                   Locate nearby hospitals and compatible donors on a live map
                 </h3>
                 <p className="text-sm text-slate-600 leading-relaxed max-w-2xl">
-                  Grant browser GPS access to detect accredited hospitals around your current position using Google Maps, calculate driving routes with live ETA, and run server-side ABO/Rh AI donor ranking with direct WhatsApp dispatch links.
+                  Grant browser GPS access to detect nearby hospitals around your current position on an interactive OpenStreetMap locator, calculate driving routes with ETA, and run server-side ABO/Rh AI donor ranking with direct phone and WhatsApp outreach.
                 </p>
               </div>
               <div className="mt-6 flex flex-wrap gap-6 text-sm font-medium">

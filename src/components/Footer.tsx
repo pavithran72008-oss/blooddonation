@@ -12,7 +12,7 @@ export function Footer({ onNavigate }: FooterProps) {
         <div>
           <p className="font-display text-lg font-bold text-slate-900">PulseLink</p>
           <p className="text-xs text-slate-500 mt-1">
-            Official Blood Donation & Real-Time Hospital Coordination Platform. Location mapping powered by Google Maps Platform.
+            Official Blood Donation & Real-Time Hospital Coordination Platform. Free interactive maps powered by OpenStreetMap & Leaflet.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-6 text-xs font-medium text-slate-600">
@@ -28,12 +28,12 @@ export function Footer({ onNavigate }: FooterProps) {
         <div className="max-w-7xl mx-auto px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-slate-400">
           <span>© {new Date().getFullYear()} PulseLink Network. For life-threatening emergencies, call local emergency services immediately.</span>
           <a
-            href="https://cloud.google.com/maps-platform/terms?utm_campaign=gmp_mcp_codeassist_v1_aistudio"
+            href="https://www.openstreetmap.org/copyright"
             target="_blank"
             rel="noopener noreferrer"
             className="hover:text-slate-600 underline"
           >
-            Google Maps Platform Terms
+            © OpenStreetMap contributors
           </a>
         </div>
       </div>

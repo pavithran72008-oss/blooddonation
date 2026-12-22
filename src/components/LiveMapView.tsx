@@ -1,17 +1,11 @@
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
-import {
-  Map as GoogleMap,
-  AdvancedMarker,
-  InfoWindow,
-  useMap,
-  useMapsLibrary,
-  useAdvancedMarkerRef,
-  Pin,
-} from '@vis.gl/react-google-maps';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import {
   LocateFixed,
   Navigation,
   MessageCircle,
+  Phone,
   CalendarPlus,
   Building2,
   Droplet,
@@ -28,7 +22,12 @@ import {
   LatLngLiteral,
   NearbyHospital,
 } from '../types';
-import { buildWhatsAppUrl, haversineKm, sanitizePhoneDigits } from '../lib/blood';
+import {
+  buildTelUrl,
+  buildWhatsAppUrl,
+  haversineKm,
+  sanitizePhoneDigits,
+} from '../lib/blood';
 import { db, OperationType, handleFirestoreError } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
 
@@ -44,328 +43,153 @@ interface LiveMapViewProps {
   onDonorSaved: () => void;
 }
 
-const DEFAULT_FALLBACK_CENTER: LatLngLiteral = { lat: 13.0827, lng: 80.2707 }; // Initial neutral map center before GPS permission
+const DEFAULT_FALLBACK_CENTER: LatLngLiteral = { lat: 13.0827, lng: 80.2707 };
 
-function isQuotaError(err: unknown): boolean {
-  const s = String(err instanceof Error ? err.message : err);
-  return (
-    s.includes('429') ||
-    s.includes('RESOURCE_EXHAUSTED') ||
-    s.includes('OVER_QUERY_LIMIT') ||
-    s.includes('QuotaExceeded')
-  );
+const OVERPASS_ENDPOINTS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+];
+
+function createPinIcon(color: string, size = 16, border = 3): L.DivIcon {
+  return L.divIcon({
+    className: 'pulselink-map-pin',
+    html: `<span style="display:block;width:${size}px;height:${size}px;border-radius:9999px;background:${color};border:${border}px solid #ffffff;box-shadow:0 1px 4px rgba(15,23,42,0.35);"></span>`,
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2],
+    popupAnchor: [0, -size / 2],
+  });
 }
 
-interface RouteOverlayProps {
-  origin: LatLngLiteral | null;
-  destination: LatLngLiteral | null;
-  onSummary: (summary: { distanceKm: number; durationMin: number } | null) => void;
-  onRouteError: (msg: string | null) => void;
-}
+const USER_ICON = createPinIcon('#2563eb', 18, 3);
+const HOSPITAL_ICON = createPinIcon('#0f172a', 15, 2.5);
+const DONOR_ICON = createPinIcon('#15803d', 15, 2.5);
+const REQUEST_ICON = createPinIcon('#b91c1c', 17, 2.5);
 
-interface MapPolylineLike {
-  setOptions: (opts: { strokeColor: string; strokeWeight: number; strokeOpacity: number }) => void;
-  setMap: (map: unknown) => void;
-  getMap: () => unknown;
-}
+function makePopupTextNode(
+  title: string,
+  lines: string[],
+  linkUrl?: string,
+  linkLabel?: string
+): HTMLElement {
+  const wrap = document.createElement('div');
+  wrap.style.minWidth = '190px';
+  wrap.style.fontFamily = 'DM Sans, system-ui, sans-serif';
 
-interface ComputedRouteLike {
-  createPolylines: () => MapPolylineLike[];
-  viewport?: unknown;
-  distanceMeters?: number;
-  durationMillis?: number;
-}
+  const heading = document.createElement('div');
+  heading.textContent = title;
+  heading.style.fontWeight = '700';
+  heading.style.fontSize = '13px';
+  heading.style.color = '#0f172a';
+  heading.style.marginBottom = '4px';
+  wrap.appendChild(heading);
 
-interface RoutesLibLike {
-  Route: {
-    computeRoutes: (req: {
-      origin: LatLngLiteral;
-      destination: LatLngLiteral;
-      travelMode: 'DRIVING';
-      fields: string[];
-    }) => Promise<{ routes?: ComputedRouteLike[] }>;
-  };
-}
-
-interface PlaceLike {
-  id?: string;
-  displayName?: string;
-  formattedAddress?: string;
-  businessStatus?: string;
-  googleMapsURI?: string;
-  location?: { lat: () => number; lng: () => number } | null;
-}
-
-interface PlacesLibLike {
-  SearchNearbyRankPreference: { DISTANCE: unknown };
-  Place: {
-    searchNearby: (req: Record<string, unknown>) => Promise<{ places?: PlaceLike[] }>;
-  };
-}
-
-function RouteOverlay({ origin, destination, onSummary, onRouteError }: RouteOverlayProps) {
-  const map = useMap();
-  const routesLib = useMapsLibrary('routes') as unknown as RoutesLibLike | null;
-  const polylinesRef = useRef<MapPolylineLike[]>([]);
-  const lastKeyRef = useRef<string | null>(null);
-  const inFlightRef = useRef<{ key: string; promise: Promise<{ routes?: ComputedRouteLike[] }> } | null>(null);
-  const onSummaryRef = useRef(onSummary);
-  const onRouteErrorRef = useRef(onRouteError);
-  const originRef = useRef(origin);
-  const destRef = useRef(destination);
-
-  useEffect(() => {
-    onSummaryRef.current = onSummary;
-    onRouteErrorRef.current = onRouteError;
-    originRef.current = origin;
-    destRef.current = destination;
+  lines.forEach((line) => {
+    if (!line) return;
+    const p = document.createElement('div');
+    p.textContent = line;
+    p.style.fontSize = '11px';
+    p.style.color = '#475569';
+    p.style.marginBottom = '2px';
+    wrap.appendChild(p);
   });
 
-  const originKey = origin ? `${origin.lat.toFixed(5)},${origin.lng.toFixed(5)}` : '';
-  const destKey = destination ? `${destination.lat.toFixed(5)},${destination.lng.toFixed(5)}` : '';
-
-  useEffect(() => {
-    if (!originKey || !destKey) {
-      polylinesRef.current.forEach((p) => p.setMap(null));
-      polylinesRef.current = [];
-      lastKeyRef.current = null;
-      inFlightRef.current = null;
-      onSummaryRef.current(null);
-      onRouteErrorRef.current(null);
-      return;
+  if (linkUrl && (linkUrl.startsWith('https://') || linkUrl.startsWith('tel:'))) {
+    const a = document.createElement('a');
+    a.href = linkUrl;
+    if (linkUrl.startsWith('https://')) {
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
     }
+    a.textContent = linkLabel || 'Open link';
+    a.style.display = 'inline-block';
+    a.style.marginTop = '6px';
+    a.style.fontSize = '11px';
+    a.style.fontWeight = '600';
+    a.style.color = '#b91c1c';
+    a.style.textDecoration = 'underline';
+    wrap.appendChild(a);
+  }
 
-    if (!map || !routesLib || !originRef.current || !destRef.current) return;
+  return wrap;
+}
 
-    const requestKey = `${originKey}->${destKey}`;
-    if (lastKeyRef.current === requestKey) {
-      polylinesRef.current.forEach((p) => {
-        if (p.getMap() !== map) p.setMap(map);
+function googleMapsDirectionsUrl(dest: LatLngLiteral): string {
+  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
+    `${dest.lat},${dest.lng}`
+  )}`;
+}
+
+async function fetchNearbyHospitalsOsm(
+  center: LatLngLiteral,
+  radiusMeters: number
+): Promise<NearbyHospital[]> {
+  const clamped = Math.min(Math.max(radiusMeters, 1000), 25000);
+  const query = `[out:json][timeout:18];(node["amenity"="hospital"](around:${clamped},${center.lat},${center.lng});way["amenity"="hospital"](around:${clamped},${center.lat},${center.lng});relation["amenity"="hospital"](around:${clamped},${center.lat},${center.lng}););out center 25;`;
+
+  let lastError: Error | null = null;
+  for (const endpoint of OVERPASS_ENDPOINTS) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 16000);
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+        body: `data=${encodeURIComponent(query)}`,
+        signal: controller.signal,
       });
-      return;
-    }
+      clearTimeout(timer);
+      if (!res.ok) {
+        lastError = new Error(`Overpass returned HTTP ${res.status}`);
+        continue;
+      }
+      const data = (await res.json()) as {
+        elements?: Array<{
+          id: number;
+          type: string;
+          lat?: number;
+          lon?: number;
+          center?: { lat: number; lon: number };
+          tags?: Record<string, string>;
+        }>;
+      };
 
-    let cancelled = false;
-    let activePromise: Promise<{ routes?: ComputedRouteLike[] }>;
+      const seenNames = new Set<string>();
+      const results: NearbyHospital[] = [];
 
-    if (inFlightRef.current?.key === requestKey) {
-      activePromise = inFlightRef.current.promise;
-    } else {
-      polylinesRef.current.forEach((p) => p.setMap(null));
-      polylinesRef.current = [];
-      onRouteErrorRef.current(null);
+      for (const el of data.elements || []) {
+        const lat = el.lat ?? el.center?.lat;
+        const lng = el.lon ?? el.center?.lon;
+        if (typeof lat !== 'number' || typeof lng !== 'number') continue;
+        const name = (el.tags?.name || el.tags?.['name:en'] || 'Hospital').trim();
+        const dedupeKey = `${name.toLowerCase()}|${lat.toFixed(3)}|${lng.toFixed(3)}`;
+        if (seenNames.has(dedupeKey)) continue;
+        seenNames.add(dedupeKey);
 
-      activePromise = routesLib.Route.computeRoutes({
-        origin: originRef.current,
-        destination: destRef.current,
-        travelMode: 'DRIVING',
-        fields: ['path', 'distanceMeters', 'durationMillis', 'viewport'],
-      });
-      inFlightRef.current = { key: requestKey, promise: activePromise };
-    }
+        const addrParts = [
+          el.tags?.['addr:housenumber'],
+          el.tags?.['addr:street'],
+          el.tags?.['addr:suburb'] || el.tags?.['addr:neighbourhood'],
+          el.tags?.['addr:city'],
+        ].filter(Boolean);
+        const address = addrParts.join(', ') || el.tags?.['addr:full'] || 'OpenStreetMap location';
 
-    activePromise
-      .then(({ routes }) => {
-        if (cancelled) return;
-        if (inFlightRef.current?.key === requestKey) inFlightRef.current = null;
-        lastKeyRef.current = requestKey;
-        if (!routes || routes.length === 0) {
-          onSummaryRef.current(null);
-          onRouteErrorRef.current('No driving route returned for this destination.');
-          return;
-        }
-        const primary = routes[0];
-        const lines = primary.createPolylines();
-        lines.forEach((polyline: MapPolylineLike) => {
-          polyline.setOptions({ strokeColor: '#b91c1c', strokeWeight: 5, strokeOpacity: 0.9 });
-          polyline.setMap(map);
+        results.push({
+          id: `osm-${el.type}-${el.id}`,
+          name,
+          address,
+          location: { lat, lng },
+          distanceKm: haversineKm(center.lat, center.lng, lat, lng),
+          googleMapsUri: googleMapsDirectionsUrl({ lat, lng }),
         });
-        polylinesRef.current = lines;
-        if (primary.viewport) {
-          map.fitBounds(primary.viewport as Parameters<typeof map.fitBounds>[0], 64);
-        }
-        onSummaryRef.current({
-          distanceKm: Math.round(((primary.distanceMeters ?? 0) / 1000) * 10) / 10,
-          durationMin: Math.max(1, Math.round((primary.durationMillis ?? 0) / 60000)),
-        });
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        if (inFlightRef.current?.key === requestKey) inFlightRef.current = null;
-        lastKeyRef.current = requestKey;
-        if (isQuotaError(err)) {
-          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-        }
-        onSummaryRef.current(null);
-        onRouteErrorRef.current('Unable to calculate driving route right now.');
-        console.error('Route computation error:', err);
-      });
+      }
 
-    return () => {
-      cancelled = true;
-    };
-  }, [map, routesLib, originKey, destKey]);
-
-  useEffect(() => {
-    return () => {
-      polylinesRef.current.forEach((p) => p.setMap(null));
-      polylinesRef.current = [];
-    };
-  }, []);
-
-  return null;
-}
-
-interface HospitalScannerProps {
-  center: LatLngLiteral | null;
-  radiusMeters: number;
-  scanNonce: number;
-  onHospitals: (items: NearbyHospital[]) => void;
-  onLoading: (v: boolean) => void;
-  onError: (msg: string | null) => void;
-}
-
-function HospitalScanner({
-  center,
-  radiusMeters,
-  scanNonce,
-  onHospitals,
-  onLoading,
-  onError,
-}: HospitalScannerProps) {
-  const map = useMap();
-  const placesLib = useMapsLibrary('places') as unknown as PlacesLibLike | null;
-  const lastScanKeyRef = useRef<string | null>(null);
-  const inFlightRef = useRef<{ key: string; promise: Promise<{ places?: PlaceLike[] }> } | null>(null);
-  const centerRef = useRef(center);
-  const onHospitalsRef = useRef(onHospitals);
-  const onLoadingRef = useRef(onLoading);
-  const onErrorRef = useRef(onError);
-
-  useEffect(() => {
-    centerRef.current = center;
-    onHospitalsRef.current = onHospitals;
-    onLoadingRef.current = onLoading;
-    onErrorRef.current = onError;
-  });
-
-  const centerKey = center ? `${center.lat.toFixed(3)},${center.lng.toFixed(3)}` : '';
-
-  useEffect(() => {
-    if (!placesLib || !centerKey || !centerRef.current) return;
-    const clampedRadius = Math.min(Math.max(radiusMeters, 1000), 50000);
-    const requestKey = `${centerKey}:${clampedRadius}:${scanNonce}`;
-    if (lastScanKeyRef.current === requestKey) return;
-
-    let cancelled = false;
-    let activePromise: Promise<{ places?: PlaceLike[] }>;
-    const currentCenter = centerRef.current;
-
-    if (inFlightRef.current?.key === requestKey) {
-      activePromise = inFlightRef.current.promise;
-    } else {
-      onLoadingRef.current(true);
-      onErrorRef.current(null);
-      activePromise = placesLib.Place.searchNearby({
-        fields: ['displayName', 'location', 'formattedAddress', 'businessStatus', 'googleMapsURI'],
-        locationRestriction: {
-          center: currentCenter,
-          radius: clampedRadius,
-        },
-        includedPrimaryTypes: ['hospital'],
-        maxResultCount: 15,
-        rankPreference: placesLib.SearchNearbyRankPreference.DISTANCE,
-        language: 'en',
-        internalUsageAttributionIds: ['gmp_mcp_codeassist_v1_aistudio'],
-      });
-      inFlightRef.current = { key: requestKey, promise: activePromise };
+      return results.sort((a, b) => a.distanceKm - b.distanceKm).slice(0, 20);
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error('Network error');
     }
+  }
 
-    activePromise
-      .then(({ places }) => {
-        if (cancelled) return;
-        if (inFlightRef.current?.key === requestKey) inFlightRef.current = null;
-        lastScanKeyRef.current = requestKey;
-        onLoadingRef.current(false);
-
-        const mapped: NearbyHospital[] = (places || [])
-          .filter((p): p is PlaceLike & { location: { lat: () => number; lng: () => number } } => p.location != null)
-          .map((p, idx) => {
-            const loc = {
-              lat: p.location.lat(),
-              lng: p.location.lng(),
-            };
-            return {
-              id: p.id || `hospital-${idx}-${loc.lat.toFixed(4)}`,
-              name: p.displayName || 'Hospital',
-              address: p.formattedAddress || 'Address unavailable',
-              location: loc,
-              distanceKm: haversineKm(currentCenter.lat, currentCenter.lng, loc.lat, loc.lng),
-              businessStatus: p.businessStatus || undefined,
-              googleMapsUri: p.googleMapsURI || undefined,
-            };
-          })
-          .sort((a, b) => a.distanceKm - b.distanceKm);
-
-        onHospitalsRef.current(mapped);
-        if (map && mapped.length > 0) {
-          map.panTo(currentCenter);
-        }
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        if (inFlightRef.current?.key === requestKey) inFlightRef.current = null;
-        lastScanKeyRef.current = requestKey;
-        onLoadingRef.current(false);
-        if (isQuotaError(err)) {
-          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-        }
-        onErrorRef.current('Unable to fetch nearby hospitals from Google Maps right now.');
-        console.error('Nearby hospital search failed:', err);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [placesLib, map, centerKey, radiusMeters, scanNonce]);
-
-  return null;
-}
-
-function SelectedMarkerInfo({
-  position,
-  title,
-  subtitle,
-  meta,
-  actions,
-  onClose,
-}: {
-  position: LatLngLiteral;
-  title: string;
-  subtitle?: string;
-  meta?: string;
-  actions?: React.ReactNode;
-  onClose: () => void;
-}) {
-  return (
-    <InfoWindow position={position} maxWidth={290} onCloseClick={onClose}>
-      <div className="p-1 text-slate-900">
-        <p className="font-display text-sm font-bold leading-snug mb-1">{title}</p>
-        {subtitle && <p className="text-xs text-slate-600 mb-1">{subtitle}</p>}
-        {meta && <p className="text-xs font-mono text-slate-700 mb-2">{meta}</p>}
-        {actions && <div className="flex flex-wrap items-center gap-2 pt-1">{actions}</div>}
-      </div>
-    </InfoWindow>
-  );
-}
-
-function UserLocationPin({ position }: { position: LatLngLiteral }) {
-  const [markerRef] = useAdvancedMarkerRef();
-  return (
-    <AdvancedMarker ref={markerRef} position={position} title="Your live location" zIndex={30}>
-      <div className="w-5 h-5 rounded-full bg-blue-600 border-3 border-white shadow-md" />
-    </AdvancedMarker>
-  );
+  throw lastError || new Error('Unable to reach OpenStreetMap hospital directory.');
 }
 
 export function LiveMapView({
@@ -383,24 +207,16 @@ export function LiveMapView({
   const [tracking, setTracking] = useState(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [radiusMeters, setRadiusMeters] = useState(10000);
-  const [scanNonce, setScanNonce] = useState(0);
   const [scanLoading, setScanLoading] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
 
   const [layerFilter, setLayerFilter] = useState<'all' | 'hospitals' | 'donors' | 'requests'>('all');
   const [bloodFilter, setBloodFilter] = useState<'ALL' | BloodGroup>('ALL');
 
-  const [selectedEntity, setSelectedEntity] = useState<
-    | { kind: 'hospital'; item: NearbyHospital }
-    | { kind: 'donor'; item: DonorListing }
-    | { kind: 'request'; item: BloodRequest }
-    | null
-  >(null);
-
-  const [routeDestination, setRouteDestination] = useState<LatLngLiteral | null>(null);
   const [routeLabel, setRouteLabel] = useState<string | null>(null);
   const [routeSummary, setRouteSummary] = useState<{ distanceKm: number; durationMin: number } | null>(null);
   const [routeError, setRouteError] = useState<string | null>(null);
+  const [routeLoading, setRouteLoading] = useState(false);
 
   // Donor live sharing form
   const [shareOpen, setShareOpen] = useState(false);
@@ -412,7 +228,48 @@ export function LiveMapView({
   const [savingDonor, setSavingDonor] = useState(false);
   const [donorSaveMessage, setDonorSaveMessage] = useState<string | null>(null);
 
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const markersLayerRef = useRef<L.LayerGroup | null>(null);
+  const routeLayerRef = useRef<L.Polyline | null>(null);
   const watchIdRef = useRef<number | null>(null);
+  const lastScanKeyRef = useRef<string | null>(null);
+
+  const effectiveCenter = userLocation || DEFAULT_FALLBACK_CENTER;
+
+  // Initialize Leaflet map once
+  useEffect(() => {
+    if (!mapContainerRef.current || mapRef.current) return;
+
+    const map = L.map(mapContainerRef.current, {
+      center: [effectiveCenter.lat, effectiveCenter.lng],
+      zoom: 12,
+      zoomControl: true,
+    });
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors',
+    }).addTo(map);
+
+    markersLayerRef.current = L.layerGroup().addTo(map);
+    mapRef.current = map;
+
+    return () => {
+      map.remove();
+      mapRef.current = null;
+      markersLayerRef.current = null;
+      routeLayerRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Re-center map when user location updates
+  useEffect(() => {
+    if (mapRef.current && userLocation) {
+      mapRef.current.panTo([userLocation.lat, userLocation.lng]);
+    }
+  }, [userLocation]);
 
   const stopTracking = useCallback(() => {
     if (watchIdRef.current !== null && navigator.geolocation) {
@@ -421,6 +278,26 @@ export function LiveMapView({
     }
     setTracking(false);
   }, []);
+
+  const runHospitalScan = useCallback(
+    async (center: LatLngLiteral, radius: number, force = false) => {
+      const key = `${center.lat.toFixed(3)},${center.lng.toFixed(3)}:${radius}`;
+      if (!force && lastScanKeyRef.current === key) return;
+      lastScanKeyRef.current = key;
+      setScanLoading(true);
+      setScanError(null);
+      try {
+        const items = await fetchNearbyHospitalsOsm(center, radius);
+        onHospitalsChange(items);
+      } catch (err) {
+        console.error('OSM hospital scan error:', err);
+        setScanError('OpenStreetMap hospital server is busy right now. Please click Rescan Hospitals in a moment.');
+      } finally {
+        setScanLoading(false);
+      }
+    },
+    [onHospitalsChange]
+  );
 
   const startLiveTracking = useCallback(() => {
     setGpsError(null);
@@ -431,8 +308,10 @@ export function LiveMapView({
     setTracking(true);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        onUserLocationChange({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-        setScanNonce((n) => n + 1);
+        const loc = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        onUserLocationChange(loc);
+        mapRef.current?.setView([loc.lat, loc.lng], 13);
+        void runHospitalScan(loc, radiusMeters, true);
       },
       (err) => {
         setGpsError(
@@ -453,38 +332,47 @@ export function LiveMapView({
         onUserLocationChange({ lat: pos.coords.latitude, lng: pos.coords.longitude });
       },
       () => {
-        // Keep last valid location on transient watch errors
+        // Keep last valid position on transient watch errors
       },
       { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 }
     );
-  }, [onUserLocationChange]);
+  }, [onUserLocationChange, radiusMeters, runHospitalScan]);
 
+  // Initial geolocation + hospital scan on mount
   useEffect(() => {
-    // Request initial position automatically on first visit to Live Map
     if (!userLocation && navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
-          onUserLocationChange({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+          const loc = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+          onUserLocationChange(loc);
           setTracking(true);
+          mapRef.current?.setView([loc.lat, loc.lng], 13);
+          void runHospitalScan(loc, radiusMeters);
         },
         () => {
-          // Wait for manual user trigger if browser blocks passive geolocation
+          void runHospitalScan(DEFAULT_FALLBACK_CENTER, radiusMeters);
         },
         { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
       );
+    } else {
+      void runHospitalScan(effectiveCenter, radiusMeters);
     }
+
     return () => {
       if (watchIdRef.current !== null && navigator.geolocation) {
         navigator.geolocation.clearWatch(watchIdRef.current);
       }
     };
-  }, [onUserLocationChange, userLocation]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const effectiveCenter = userLocation || DEFAULT_FALLBACK_CENTER;
+  // Re-scan when radius changes
+  useEffect(() => {
+    void runHospitalScan(effectiveCenter, radiusMeters);
+  }, [radiusMeters, effectiveCenter, runHospitalScan]);
 
   const filteredDonors = useMemo(
-    () =>
-      donors.filter((d) => (bloodFilter === 'ALL' ? true : d.bloodGroup === bloodFilter)),
+    () => donors.filter((d) => (bloodFilter === 'ALL' ? true : d.bloodGroup === bloodFilter)),
     [donors, bloodFilter]
   );
 
@@ -497,6 +385,148 @@ export function LiveMapView({
       ),
     [requests, bloodFilter]
   );
+
+  // Sync markers to Leaflet layer
+  useEffect(() => {
+    const group = markersLayerRef.current;
+    if (!group) return;
+    group.clearLayers();
+
+    if (userLocation) {
+      const marker = L.marker([userLocation.lat, userLocation.lng], { icon: USER_ICON, zIndexOffset: 500 });
+      marker.bindPopup(
+        makePopupTextNode('Your Live Location', [
+          `${userLocation.lat.toFixed(5)}, ${userLocation.lng.toFixed(5)}`,
+        ])
+      );
+      marker.addTo(group);
+    }
+
+    if (layerFilter === 'all' || layerFilter === 'hospitals') {
+      hospitals.forEach((h) => {
+        const marker = L.marker([h.location.lat, h.location.lng], { icon: HOSPITAL_ICON });
+        marker.bindPopup(
+          makePopupTextNode(
+            h.name,
+            [h.address, `${h.distanceKm} km away`],
+            googleMapsDirectionsUrl(h.location),
+            'Navigate in Google Maps'
+          )
+        );
+        marker.addTo(group);
+      });
+    }
+
+    if (layerFilter === 'all' || layerFilter === 'donors') {
+      filteredDonors.forEach((d) => {
+        const dist = haversineKm(effectiveCenter.lat, effectiveCenter.lng, d.lat, d.lng);
+        const waUrl =
+          d.whatsappOptIn && d.whatsappDigits
+            ? buildWhatsAppUrl(
+                d.whatsappDigits,
+                `Hello ${d.displayName}, reaching out via PulseLink regarding an urgent ${d.bloodGroup} blood need.`
+              ) || undefined
+            : undefined;
+        const marker = L.marker([d.lat, d.lng], { icon: DONOR_ICON });
+        marker.bindPopup(
+          makePopupTextNode(
+            `${d.displayName} (${d.bloodGroup})`,
+            [
+              `${d.city || 'Nearby'} · ${dist} km away`,
+              `${d.totalDonations} donations · ${d.phoneVerified ? 'OTP Verified' : 'Unverified'}`,
+            ],
+            waUrl,
+            'Message on WhatsApp'
+          )
+        );
+        marker.addTo(group);
+      });
+    }
+
+    if (layerFilter === 'all' || layerFilter === 'requests') {
+      filteredRequests.forEach((r) => {
+        const waUrl = r.contactDigits
+          ? buildWhatsAppUrl(
+              r.contactDigits,
+              `Hello, I saw your ${r.bloodGroup} blood request on PulseLink for ${r.hospitalName}.`
+            ) || undefined
+          : undefined;
+        const marker = L.marker([r.lat, r.lng], { icon: REQUEST_ICON, zIndexOffset: 200 });
+        marker.bindPopup(
+          makePopupTextNode(
+            `${r.bloodGroup} Request · ${r.urgency}`,
+            [r.hospitalName, `${r.unitsNeeded} unit(s) · Patient: ${r.patientName}`],
+            waUrl,
+            'WhatsApp Coordinator'
+          )
+        );
+        marker.addTo(group);
+      });
+    }
+  }, [userLocation, hospitals, filteredDonors, filteredRequests, layerFilter, effectiveCenter]);
+
+  const clearRoute = useCallback(() => {
+    if (routeLayerRef.current && mapRef.current) {
+      mapRef.current.removeLayer(routeLayerRef.current);
+      routeLayerRef.current = null;
+    }
+    setRouteLabel(null);
+    setRouteSummary(null);
+    setRouteError(null);
+  }, []);
+
+  const drawRouteTo = useCallback(
+    async (destination: LatLngLiteral, label: string) => {
+      const map = mapRef.current;
+      if (!map) return;
+      clearRoute();
+      setRouteLabel(label);
+      setRouteLoading(true);
+      const origin = userLocation || effectiveCenter;
+
+      try {
+        const url = `https://router.project-osrm.org/route/v1/driving/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=geojson`;
+        const res = await fetch(url);
+        if (!res.ok) throw new Error('Route service unavailable');
+        const data = (await res.json()) as {
+          routes?: Array<{
+            distance: number;
+            duration: number;
+            geometry: { coordinates: Array<[number, number]> };
+          }>;
+        };
+        const primary = data.routes?.[0];
+        if (!primary) throw new Error('No driving route found');
+
+        const latLngs: Array<[number, number]> = primary.geometry.coordinates.map(([lng, lat]) => [
+          lat,
+          lng,
+        ]);
+        const line = L.polyline(latLngs, {
+          color: '#b91c1c',
+          weight: 5,
+          opacity: 0.9,
+        }).addTo(map);
+        routeLayerRef.current = line;
+        map.fitBounds(line.getBounds(), { padding: [48, 48] });
+
+        setRouteSummary({
+          distanceKm: Math.round((primary.distance / 1000) * 10) / 10,
+          durationMin: Math.max(1, Math.round(primary.duration / 60)),
+        });
+      } catch (err) {
+        console.error('OSRM route error:', err);
+        setRouteError('Unable to calculate route right now. Use Google Maps link for navigation.');
+      } finally {
+        setRouteLoading(false);
+      }
+    },
+    [clearRoute, effectiveCenter, userLocation]
+  );
+
+  const focusPoint = (point: LatLngLiteral) => {
+    mapRef.current?.setView([point.lat, point.lng], 15, { animate: true });
+  };
 
   const handleSaveDonorLocation = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -544,7 +574,7 @@ export function LiveMapView({
             Live Hospital & Donor Map
           </h1>
           <p className="text-sm text-slate-600 mt-1.5">
-            Real-time Google Maps view of hospitals near your GPS location, opted-in blood donors, and open emergency requests.
+            Free real-time OpenStreetMap locator showing hospitals near your GPS position, opted-in blood donors, and open requests with driving routes.
           </p>
         </div>
 
@@ -568,7 +598,7 @@ export function LiveMapView({
           )}
 
           <button
-            onClick={() => setScanNonce((n) => n + 1)}
+            onClick={() => void runHospitalScan(effectiveCenter, radiusMeters, true)}
             disabled={scanLoading}
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
           >
@@ -611,7 +641,7 @@ export function LiveMapView({
                 Publish Live Donor Availability
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Saves your current GPS coordinates so hospitals and AI donor matching can locate you. You can disable availability anytime.
+                Saves your current GPS coordinates so requestors and AI donor matching can locate you. Disable availability anytime.
               </p>
             </div>
             {userLocation && (
@@ -650,7 +680,7 @@ export function LiveMapView({
 
           <div className="md:col-span-2">
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              WhatsApp Number (with country code)
+              Phone / WhatsApp Number (with country code)
             </label>
             <input
               type="tel"
@@ -679,7 +709,7 @@ export function LiveMapView({
                 onChange={(e) => setWhatsappOptIn(e.target.checked)}
                 className="accent-red-700"
               />
-              Allow WhatsApp contact
+              Allow Phone / WhatsApp
             </label>
           </div>
 
@@ -731,8 +761,8 @@ export function LiveMapView({
               <option value={3000}>3 km</option>
               <option value={5000}>5 km</option>
               <option value={10000}>10 km</option>
+              <option value={20000}>20 km</option>
               <option value={25000}>25 km</option>
-              <option value={50000}>50 km</option>
             </select>
           </div>
 
@@ -760,200 +790,19 @@ export function LiveMapView({
       {/* Main Map + Results Split */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         <div className="lg:col-span-8 relative rounded-xl overflow-hidden border border-slate-200 bg-slate-100 h-[520px] lg:h-[620px]">
-          <GoogleMap
-            mapId="DEMO_MAP_ID"
-            defaultCenter={effectiveCenter}
-            defaultZoom={12}
-            gestureHandling="greedy"
-            disableDefaultUI={false}
-            mapTypeControl={false}
-            streetViewControl={false}
-            internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-            style={{ width: '100%', height: '100%' }}
-          >
-            <HospitalScanner
-              center={effectiveCenter}
-              radiusMeters={radiusMeters}
-              scanNonce={scanNonce}
-              onHospitals={onHospitalsChange}
-              onLoading={setScanLoading}
-              onError={setScanError}
-            />
-
-            <RouteOverlay
-              origin={userLocation || effectiveCenter}
-              destination={routeDestination}
-              onSummary={setRouteSummary}
-              onRouteError={setRouteError}
-            />
-
-            {userLocation && <UserLocationPin position={userLocation} />}
-
-            {(layerFilter === 'all' || layerFilter === 'hospitals') &&
-              hospitals.map((h) => (
-                <AdvancedMarker
-                  key={h.id}
-                  position={h.location}
-                  title={h.name}
-                  onClick={() => setSelectedEntity({ kind: 'hospital', item: h })}
-                >
-                  <Pin background="#0f172a" borderColor="#ffffff" glyphColor="#ffffff" scale={0.95} />
-                </AdvancedMarker>
-              ))}
-
-            {(layerFilter === 'all' || layerFilter === 'donors') &&
-              filteredDonors.map((d) => (
-                <AdvancedMarker
-                  key={d.id}
-                  position={{ lat: d.lat, lng: d.lng }}
-                  title={`${d.displayName} (${d.bloodGroup})`}
-                  onClick={() => setSelectedEntity({ kind: 'donor', item: d })}
-                >
-                  <Pin background="#15803d" borderColor="#ffffff" glyphColor="#ffffff" scale={0.9} />
-                </AdvancedMarker>
-              ))}
-
-            {(layerFilter === 'all' || layerFilter === 'requests') &&
-              filteredRequests.map((r) => (
-                <AdvancedMarker
-                  key={r.id}
-                  position={{ lat: r.lat, lng: r.lng }}
-                  title={`Urgent ${r.bloodGroup} — ${r.hospitalName}`}
-                  onClick={() => setSelectedEntity({ kind: 'request', item: r })}
-                >
-                  <Pin background="#b91c1c" borderColor="#ffffff" glyphColor="#ffffff" scale={1.05} />
-                </AdvancedMarker>
-              ))}
-
-            {selectedEntity?.kind === 'hospital' && (
-              <SelectedMarkerInfo
-                position={selectedEntity.item.location}
-                title={selectedEntity.item.name}
-                subtitle={selectedEntity.item.address}
-                meta={`${selectedEntity.item.distanceKm} km away`}
-                onClose={() => setSelectedEntity(null)}
-                actions={
-                  <>
-                    <button
-                      onClick={() => {
-                        setRouteDestination(selectedEntity.item.location);
-                        setRouteLabel(selectedEntity.item.name);
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-900 text-white text-xs font-medium rounded cursor-pointer"
-                    >
-                      <Navigation className="w-3 h-3" />
-                      Route
-                    </button>
-                    <button
-                      onClick={() => onBookAtHospital(selectedEntity.item)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-red-700 text-white text-xs font-medium rounded cursor-pointer"
-                    >
-                      <CalendarPlus className="w-3 h-3" />
-                      Book
-                    </button>
-                    {selectedEntity.item.googleMapsUri && (
-                      <a
-                        href={selectedEntity.item.googleMapsUri}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 underline"
-                      >
-                        Maps <ExternalLink className="w-3 h-3" />
-                      </a>
-                    )}
-                  </>
-                }
-              />
-            )}
-
-            {selectedEntity?.kind === 'donor' && (
-              <SelectedMarkerInfo
-                position={{ lat: selectedEntity.item.lat, lng: selectedEntity.item.lng }}
-                title={selectedEntity.item.displayName}
-                subtitle={`${selectedEntity.item.city} · ${selectedEntity.item.phoneVerified ? 'OTP Verified' : 'Unverified'}`}
-                meta={`Blood Group ${selectedEntity.item.bloodGroup} · ${selectedEntity.item.totalDonations} donations`}
-                onClose={() => setSelectedEntity(null)}
-                actions={
-                  <>
-                    <button
-                      onClick={() => {
-                        setRouteDestination({ lat: selectedEntity.item.lat, lng: selectedEntity.item.lng });
-                        setRouteLabel(selectedEntity.item.displayName);
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-900 text-white text-xs font-medium rounded cursor-pointer"
-                    >
-                      <Navigation className="w-3 h-3" />
-                      Route
-                    </button>
-                    {selectedEntity.item.whatsappOptIn && selectedEntity.item.whatsappDigits && (
-                      <a
-                        href={
-                          buildWhatsAppUrl(
-                            selectedEntity.item.whatsappDigits,
-                            `Hello ${selectedEntity.item.displayName}, reaching out via PulseLink regarding an urgent ${selectedEntity.item.bloodGroup} blood donation need. Are you available to assist?`
-                          ) || '#'
-                        }
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-700 text-white text-xs font-medium rounded"
-                      >
-                        <MessageCircle className="w-3 h-3" />
-                        WhatsApp
-                      </a>
-                    )}
-                  </>
-                }
-              />
-            )}
-
-            {selectedEntity?.kind === 'request' && (
-              <SelectedMarkerInfo
-                position={{ lat: selectedEntity.item.lat, lng: selectedEntity.item.lng }}
-                title={`${selectedEntity.item.bloodGroup} Request · ${selectedEntity.item.urgency}`}
-                subtitle={selectedEntity.item.hospitalName}
-                meta={`${selectedEntity.item.unitsNeeded} unit(s) needed · Patient: ${selectedEntity.item.patientName}`}
-                onClose={() => setSelectedEntity(null)}
-                actions={
-                  <>
-                    <button
-                      onClick={() => {
-                        setRouteDestination({ lat: selectedEntity.item.lat, lng: selectedEntity.item.lng });
-                        setRouteLabel(selectedEntity.item.hospitalName);
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-900 text-white text-xs font-medium rounded cursor-pointer"
-                    >
-                      <Navigation className="w-3 h-3" />
-                      Route
-                    </button>
-                    {selectedEntity.item.contactDigits && (
-                      <a
-                        href={
-                          buildWhatsAppUrl(
-                            selectedEntity.item.contactDigits,
-                            `Hello, I saw your ${selectedEntity.item.bloodGroup} blood request on PulseLink for ${selectedEntity.item.hospitalName} and would like to help.`
-                          ) || '#'
-                        }
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-700 text-white text-xs font-medium rounded"
-                      >
-                        <MessageCircle className="w-3 h-3" />
-                        WhatsApp
-                      </a>
-                    )}
-                  </>
-                }
-              />
-            )}
-          </GoogleMap>
+          <div ref={mapContainerRef} className="w-full h-full z-0" />
 
           {/* Compact Route Summary Overlay */}
-          {(routeSummary || routeError) && (
-            <div className="absolute bottom-4 left-4 right-4 sm:right-auto sm:min-w-[280px] bg-white/95 backdrop-blur-sm border border-slate-200 rounded-lg px-4 py-3 shadow-sm">
+          {(routeSummary || routeError || routeLoading) && (
+            <div className="absolute bottom-4 left-4 right-4 sm:right-auto sm:min-w-[280px] z-[400] bg-white/95 backdrop-blur-sm border border-slate-200 rounded-lg px-4 py-3 shadow-sm">
               <div className="flex items-start justify-between gap-4">
                 <div>
-                  <p className="text-xs font-medium text-slate-500">Driving route to {routeLabel || 'Destination'}</p>
-                  {routeSummary ? (
+                  <p className="text-xs font-medium text-slate-500">
+                    Driving route to {routeLabel || 'Destination'}
+                  </p>
+                  {routeLoading ? (
+                    <p className="text-xs text-slate-700 mt-0.5">Calculating route...</p>
+                  ) : routeSummary ? (
                     <p className="font-mono text-sm font-semibold text-slate-900 tabular-nums mt-0.5">
                       {routeSummary.distanceKm} km · {routeSummary.durationMin} min ETA
                     </p>
@@ -962,10 +811,7 @@ export function LiveMapView({
                   )}
                 </div>
                 <button
-                  onClick={() => {
-                    setRouteDestination(null);
-                    setRouteLabel(null);
-                  }}
+                  onClick={clearRoute}
                   className="text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
                 >
                   Clear
@@ -975,7 +821,7 @@ export function LiveMapView({
           )}
 
           {/* Legend Strip */}
-          <div className="absolute top-3 left-3 bg-white/95 backdrop-blur-sm border border-slate-200 rounded-lg px-3 py-1.5 flex items-center gap-4 text-[11px] font-medium text-slate-700 shadow-sm">
+          <div className="absolute top-3 left-14 z-[400] bg-white/95 backdrop-blur-sm border border-slate-200 rounded-lg px-3 py-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-medium text-slate-700 shadow-sm">
             <span>Blue: You</span>
             <span>Slate: Hospitals ({hospitals.length})</span>
             <span>Green: Donors ({filteredDonors.length})</span>
@@ -998,7 +844,7 @@ export function LiveMapView({
             {hospitals.length === 0 && !scanLoading && (
               <div className="p-6 text-center text-sm text-slate-500">
                 <Building2 className="w-6 h-6 mx-auto mb-2 text-slate-400" />
-                <p>No hospitals loaded yet. Click Track My Location or Rescan Hospitals to query Google Maps.</p>
+                <p>No hospitals loaded yet. Click Track My Location or Rescan Hospitals to search OpenStreetMap.</p>
               </div>
             )}
 
@@ -1006,7 +852,7 @@ export function LiveMapView({
               <div key={h.id} className="p-4 hover:bg-slate-50 transition-colors">
                 <div className="flex items-start justify-between gap-2">
                   <button
-                    onClick={() => setSelectedEntity({ kind: 'hospital', item: h })}
+                    onClick={() => focusPoint(h.location)}
                     className="text-left font-medium text-sm text-slate-900 hover:text-red-700 cursor-pointer"
                   >
                     {h.name}
@@ -1018,15 +864,11 @@ export function LiveMapView({
                 <p className="text-xs text-slate-500 mt-1 line-clamp-2">{h.address}</p>
                 <div className="mt-2.5 flex items-center gap-3 text-xs font-medium">
                   <button
-                    onClick={() => {
-                      setRouteDestination(h.location);
-                      setRouteLabel(h.name);
-                      setSelectedEntity({ kind: 'hospital', item: h });
-                    }}
+                    onClick={() => void drawRouteTo(h.location, h.name)}
                     className="inline-flex items-center gap-1 text-slate-800 hover:text-slate-950 cursor-pointer"
                   >
                     <Navigation className="w-3.5 h-3.5" />
-                    Directions
+                    Route
                   </button>
                   <button
                     onClick={() => onBookAtHospital(h)}
@@ -1035,16 +877,15 @@ export function LiveMapView({
                     <CalendarPlus className="w-3.5 h-3.5" />
                     Book Slot
                   </button>
-                  {h.googleMapsUri && (
-                    <a
-                      href={h.googleMapsUri}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-800 ml-auto"
-                    >
-                      Google Maps
-                    </a>
-                  )}
+                  <a
+                    href={googleMapsDirectionsUrl(h.location)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-800 ml-auto"
+                  >
+                    Directions
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
                 </div>
               </div>
             ))}
@@ -1063,11 +904,13 @@ export function LiveMapView({
                           `Hello ${d.displayName}, reaching out via PulseLink for a ${d.bloodGroup} blood donation coordination.`
                         )
                       : null;
+                  const telUrl =
+                    d.whatsappOptIn && d.whatsappDigits ? buildTelUrl(d.whatsappDigits) : null;
                   return (
                     <div key={d.id} className="p-4 hover:bg-slate-50 transition-colors">
                       <div className="flex items-center justify-between gap-2">
                         <button
-                          onClick={() => setSelectedEntity({ kind: 'donor', item: d })}
+                          onClick={() => focusPoint({ lat: d.lat, lng: d.lng })}
                           className="text-left text-sm font-medium text-slate-900 hover:text-red-700 cursor-pointer"
                         >
                           {d.displayName}
@@ -1079,7 +922,7 @@ export function LiveMapView({
                       <p className="text-xs text-slate-500 mt-1">
                         {d.city} · {dist} km away · {d.phoneVerified ? 'OTP Verified' : 'Pending OTP'}
                       </p>
-                      <div className="mt-2 flex items-center gap-3 text-xs font-medium">
+                      <div className="mt-2 flex flex-wrap items-center gap-3 text-xs font-medium">
                         {waUrl && (
                           <a
                             href={waUrl}
@@ -1091,11 +934,17 @@ export function LiveMapView({
                             WhatsApp
                           </a>
                         )}
+                        {telUrl && (
+                          <a
+                            href={telUrl}
+                            className="inline-flex items-center gap-1 text-slate-800 hover:text-slate-950"
+                          >
+                            <Phone className="w-3.5 h-3.5" />
+                            Call
+                          </a>
+                        )}
                         <button
-                          onClick={() => {
-                            setRouteDestination({ lat: d.lat, lng: d.lng });
-                            setRouteLabel(d.displayName);
-                          }}
+                          onClick={() => void drawRouteTo({ lat: d.lat, lng: d.lng }, d.displayName)}
                           className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 cursor-pointer"
                         >
                           <Navigation className="w-3.5 h-3.5" />

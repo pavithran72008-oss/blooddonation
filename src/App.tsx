@@ -1,5 +1,4 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { APIProvider } from '@vis.gl/react-google-maps';
 import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { X, ShieldCheck } from 'lucide-react';
 import {
@@ -24,12 +23,9 @@ import { AnalyticsView } from './components/AnalyticsView';
 import { AdminView } from './components/AdminView';
 import { Footer } from './components/Footer';
 
-const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string) || '';
-
 export default function App() {
   const { user, authReady, signingIn, authError, signInWithGoogle } = useAuth();
   const [route, setRoute] = useState<AppRoute>('home');
-  const [quotaWarning, setQuotaWarning] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
 
   // Shared live state
@@ -43,13 +39,6 @@ export default function App() {
   const [requests, setRequests] = useState<BloodRequest[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [donations, setDonations] = useState<DonationRecord[]>([]);
-
-  // Listen for Google Maps Demo Key quota exceeded events
-  useEffect(() => {
-    const handler = () => setQuotaWarning(true);
-    window.addEventListener('gmp-quota-exceeded', handler);
-    return () => window.removeEventListener('gmp-quota-exceeded', handler);
-  }, []);
 
   // Load public non-PII blood stock inventory
   const loadStock = useCallback(async () => {
@@ -114,30 +103,8 @@ export default function App() {
   };
 
   return (
-    <APIProvider
-      apiKey={MAPS_API_KEY}
-      libraries={['places', 'marker', 'routes', 'geometry']}
-      language="en"
-    >
-      <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
-        {quotaWarning && (
-          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
-            <span>
-              Google Maps Platform quota reached. If you are the app owner, visit{' '}
-              <a
-                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="underline font-semibold text-amber-950 hover:text-amber-800"
-              >
-                maps developer site
-              </a>{' '}
-              for instructions to update your account.
-            </span>
-          </div>
-        )}
-
-        <Header
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+      <Header
           activeRoute={route}
           onNavigate={setRoute}
           onOpenAuthPrompt={() => setShowAuthModal(true)}
@@ -258,7 +225,6 @@ export default function App() {
             </div>
           </div>
         )}
-      </div>
-    </APIProvider>
+    </div>
   );
 }
