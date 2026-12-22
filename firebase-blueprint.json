@@ -1,0 +1,149 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile containing verified contact and role information.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 24 },
+        "phoneVerified": { "type": "boolean" },
+        "bloodGroup": { "type": "string", "enum": ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"] },
+        "role": { "type": "string", "enum": ["donor", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "phoneVerified", "bloodGroup", "role", "createdAt", "updatedAt"]
+    },
+    "DonorListing": {
+      "title": "DonorListing",
+      "description": "Consented donor availability entry displayed on the live matching map.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "bloodGroup": { "type": "string", "enum": ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"] },
+        "available": { "type": "boolean" },
+        "city": { "type": "string", "maxLength": 100 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "lastDonationDate": { "type": "string", "maxLength": 32 },
+        "totalDonations": { "type": "integer" },
+        "phoneVerified": { "type": "boolean" },
+        "whatsappOptIn": { "type": "boolean" },
+        "whatsappDigits": { "type": "string", "maxLength": 20 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "displayName", "bloodGroup", "available", "city", "lat", "lng", "totalDonations", "phoneVerified", "whatsappOptIn", "updatedAt"]
+    },
+    "BloodRequest": {
+      "title": "BloodRequest",
+      "description": "Hospital or patient emergency blood request.",
+      "type": "object",
+      "properties": {
+        "requesterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "patientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "bloodGroup": { "type": "string", "enum": ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"] },
+        "unitsNeeded": { "type": "integer" },
+        "urgency": { "type": "string", "enum": ["critical", "urgent", "standard"] },
+        "hospitalName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "hospitalAddress": { "type": "string", "maxLength": 260 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "contactDigits": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["open", "matched", "fulfilled", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requesterId", "patientName", "bloodGroup", "unitsNeeded", "urgency", "hospitalName", "lat", "lng", "status", "createdAt", "updatedAt"]
+    },
+    "Appointment": {
+      "title": "Appointment",
+      "description": "Scheduled blood donation appointment at a hospital or blood bank.",
+      "type": "object",
+      "properties": {
+        "donorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "donorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "bloodGroup": { "type": "string", "enum": ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"] },
+        "hospitalName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "hospitalAddress": { "type": "string", "maxLength": 260 },
+        "placeId": { "type": "string", "maxLength": 160 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "scheduledDate": { "type": "string", "maxLength": 32 },
+        "timeSlot": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["scheduled", "completed", "cancelled"] },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["donorId", "donorName", "bloodGroup", "hospitalName", "scheduledDate", "timeSlot", "status", "createdAt", "updatedAt"]
+    },
+    "DonationRecord": {
+      "title": "DonationRecord",
+      "description": "Permanent record of a blood donation with QR verification certificate code.",
+      "type": "object",
+      "properties": {
+        "donorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "donorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "bloodGroup": { "type": "string", "enum": ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"] },
+        "volumeMl": { "type": "integer" },
+        "hospitalName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "donationDate": { "type": "string", "maxLength": 32 },
+        "certificateCode": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "qrSignature": { "type": "string", "maxLength": 128 },
+        "verified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["donorId", "donorName", "bloodGroup", "volumeMl", "hospitalName", "donationDate", "certificateCode", "verified", "createdAt"]
+    },
+    "BloodStockItem": {
+      "title": "BloodStockItem",
+      "description": "Aggregate blood inventory availability for a blood group.",
+      "type": "object",
+      "properties": {
+        "bloodGroup": { "type": "string", "enum": ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"] },
+        "unitsAvailable": { "type": "integer" },
+        "unitsReserved": { "type": "integer" },
+        "unitsTarget": { "type": "integer" },
+        "dailyDemand": { "type": "integer" },
+        "status": { "type": "string", "enum": ["sufficient", "low", "critical"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bloodGroup", "unitsAvailable", "unitsReserved", "unitsTarget", "dailyDemand", "status", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Trusted administrator UID allowlist."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private authenticated user profiles with PII."
+    },
+    "/donors/{donorId}": {
+      "schema": { "$ref": "#/entities/DonorListing" },
+      "description": "Live consented donor locations and availability for matching."
+    },
+    "/bloodRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/BloodRequest" },
+      "description": "Emergency and scheduled blood requests."
+    },
+    "/appointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/Appointment" },
+      "description": "Booked blood donation appointments."
+    },
+    "/donations/{donationId}": {
+      "schema": { "$ref": "#/entities/DonationRecord" },
+      "description": "Donation history records and QR verification certificates."
+    },
+    "/bloodStock/{bloodGroupId}": {
+      "schema": { "$ref": "#/entities/BloodStockItem" },
+      "description": "Aggregate blood bank stock statistics by ABO/Rh group."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "PulseLink",
+  "description": "Official real-time blood donor network, nearby hospital locator, AI donor matching, appointment booking, blood stock analytics, and verified QR identity platform.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
